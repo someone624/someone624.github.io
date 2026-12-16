@@ -1,32 +1,110 @@
-
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-    <title>Netherlands Bus Routes</title>
-    <meta charset="UTF-8">
-
-    <link rel="stylesheet"
-      href="https://unpkg.com/leaflet/dist/leaflet.css">
-
-    <style>
-        body {
-            margin: 0;
-            font-family: Arial;
-        }
-
-        #map {
-            height: 100vh;
-            width: 100%;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Netherlands Transit Live</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--muted:#9aabc2;--line:#263650;--accent:#58c4ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eef5ff;font:14px system-ui,Segoe UI,sans-serif}
+header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1{font-size:20px;margin:0}small,.muted{color:var(--muted)}button,input,select{background:#1b2a41;color:#eef5ff;border:1px solid #344963;border-radius:8px;padding:9px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+main{display:grid;grid-template-columns:350px 1fr;height:calc(100vh - 68px);min-height:500px}
+aside{padding:14px;overflow:auto;background:var(--panel);border-right:1px solid var(--line)}
+#map{height:100%;width:100%;background:#17263a}
+.search{width:100%;margin:10px 0}.filters{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stats{display:flex;gap:8px;margin:12px 0}.stat{background:#1a2a40;border-radius:9px;padding:9px;flex:1}.stat b{font-size:19px;display:block}
+#status{padding:10px;border:1px solid var(--line);border-radius:8px;margin:10px 0;line-height:1.45}
+.item{padding:10px;border-bottom:1px solid var(--line);cursor:pointer}.item:hover,.item.active{background:#20334d}
+.item b{display:block}.tag{font-size:11px;color:#a8c9e8}.warning{color:#ffd38b}
+#routeInfo{line-height:1.5;margin-top:12px;padding:10px;background:#1a2a40;border-radius:8px}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#142238;color:#fff}
+@media(max-width:760px){main{grid-template-columns:1fr;height:auto}#map{height:55vh;grid-row:1}aside{height:45vh;border-right:0;border-top:1px solid var(--line)}}
+</style>
 </head>
 <body>
-
-<div id="map"></div>
-
-<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
-<script src="app.js"></script>
-
-</body>
-</html>
+<header><div><h1>🇳🇱 Netherlands Transit Live</h1><small>Bus · Tram · Metro · Nationwide</small></div>
+<div><button id="refresh">Refresh now</button> <small id="updated">Not loaded yet</small></div></header>
+<main><aside>
+<div class="stats"><div class="stat"><b id="vehicleCount">—</b><small>vehicles mapped</small></div><div class="stat"><b id="lineCount">—</b><small>lines loaded</small></div></div>
+<input class="search" id="search" placeholder="Search line, destination, operator…">
+<div class="filters"><select id="type"><option value="">All transport types</option><option>BUS</option><option>TRAM</option><option>METRO</option></select>
+<select id="operator"><option value="">All operators</option></select></div>
+<div id="status"><b>Connecting…</b><br><span class="muted">Trying public Dutch transit data sources.</span></div>
+<div id="routeInfo"><b>Choose a line or vehicle</b><br><span class="muted">Select an item below or a marker on the map.</span></div>
+<h3>Lines and vehicles</h3><div id="items"></div>
+<p class="muted">Data: NDOV/openOV/OVapi. Vehicle positions are refreshed about once per minute by the source. Some routes/operators may not publish live positions.</p>
+</aside><div id="map"></div></main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(() => {
+const $=id=>document.getElementById(id);
+const map=L.map('map').setView([52.15,5.25],7);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const vehicleLayer=L.layerGroup().addTo(map);
+let lines=[],vehicles=[],selected=null;
+const operators={CXX:'Connexxion',ARR:'Arriva',QBUZZ:'Qbuzz',GVB:'GVB',EBS:'EBS',RET:'RET',HTM:'HTM',KEOLIS:'Keolis'};
+function setStatus(title,detail,warning=false){$('status').innerHTML='<b>'+title+'</b><br><span class="'+(warning?'warning':'muted')+'">'+detail+'</span>'}
+function varint(b,p){let n=0n,s=0n,x;do{if(p>=b.length)throw Error('Truncated protobuf');x=b[p++];n|=BigInt(x&127)<<s;s+=7n}while(x&128);return[n,p]}
+function fields(b){let a=[],p=0;while(p<b.length){let k;k=varint(b,p);p=k[1];let no=Number(k[0]>>3n),w=Number(k[0]&7n),v;if(w===0){let z=varint(b,p);v=z[0];p=z[1]}else if(w===1){v=b.slice(p,p+8);p+=8}else if(w===2){let z=varint(b,p);p=z[1];let n=Number(z[0]);v=b.slice(p,p+n);p+=n}else if(w===5){v=b.slice(p,p+4);p+=4}else throw Error('Unsupported protobuf wire type');a.push([no,w,v])}return a}
+const all=(f,n)=>f.filter(x=>x[0]===n),one=(f,n)=>all(f,n)[0]?.[2];
+function str(b){return new TextDecoder().decode(b)}
+function f32(b){return new DataView(b.buffer,b.byteOffset,b.byteLength).getFloat32(0,true)}
+function decodeFeed(buf){
+ const root=fields(new Uint8Array(buf)), entities=all(root,2).map(x=>fields(x[2])), out=[];
+ for(const e of entities){const veh=one(e,4);if(!veh)continue;const vf=fields(veh),pos=one(vf,2),trip=one(vf,1);if(!pos)continue;
+ const pf=fields(pos),tf=trip?fields(trip):[],latb=one(pf,1),lonb=one(pf,2);if(!latb||!lonb)continue;
+ const lat=f32(latb),lon=f32(lonb);if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<50.5||lat>54||lon<3||lon>7.5)continue;
+ const id=one(e,1),route=one(tf,5),tripid=one(tf,1),vehicle=one(vf,8),vf2=vehicle?fields(vehicle):[];
+ const ts=one(vf,5);out.push({id:id?str(id):'',route:route?str(route):'',trip:tripid?str(tripid):'',vehicle:vf2.length?str(one(vf2,1)||new Uint8Array()):'',lat,lon,time:ts?Number(ts):0});
+ }return out;
+}
+async function fetchJSON(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+async function loadLines(){
+ const data=await fetchJSON('https://ovapi.nl');
+ lines=Object.entries(data).map(([id,x])=>({id,...x})).filter(x=>x.TransportType);
+ $('lineCount').textContent=lines.length.toLocaleString();
+ const ops=[...new Set(lines.map(x=>x.DataOwnerCode).filter(Boolean))].sort();
+ $('operator').innerHTML='<option value="">All operators</option>'+ops.map(x=>'<option value="'+x+'">'+(operators[x]||x)+'</option>').join('');
+ render();
+}
+async function loadVehicles(){
+ const r=await fetch('https://gtfs.ovapi.nl/nl/vehiclePositions.pb',{cache:'no-store'});
+ if(!r.ok)throw Error('Live feed HTTP '+r.status);
+ vehicles=decodeFeed(await r.arrayBuffer()).filter(v=>!v.time||Date.now()/1000-v.time<300);
+ $('vehicleCount').textContent=vehicles.length.toLocaleString();
+ drawVehicles();render();
+}
+function drawVehicles(){vehicleLayer.clearLayers();for(const v of vehicles){const m=L.circleMarker([v.lat,v.lon],{radius:6,color:'#081321',weight:1,fillColor:'#55d6a5',fillOpacity:.95}).addTo(vehicleLayer);
+m.bindPopup('<b>Vehicle '+(v.vehicle||'—')+'</b><br>Route ID: '+(v.route||'unknown')+'<br>Operator: '+(v.id.split(':')[1]||'unknown')+'<br>Position time: '+(v.time?new Date(v.time*1000).toLocaleTimeString():'unknown'));
+m.on('click',()=>{$('routeInfo').innerHTML='<b>Live vehicle</b><br>Vehicle: '+(v.vehicle||'—')+'<br>Route ID: '+(v.route||'unknown')+'<br>Operator: '+(operators[v.id.split(':')[1]]||v.id.split(':')[1]||'unknown')+'<br>Coordinates: '+v.lat.toFixed(5)+', '+v.lon.toFixed(5);});
+}}
+function render(){
+ const q=$('search').value.toLowerCase(),type=$('type').value,op=$('operator').value;
+ const ls=lines.filter(x=>(!type||x.TransportType===type)&&(!op||x.DataOwnerCode===op)&&(!q||[x.LinePublicNumber,x.LineName,x.DestinationName50,x.DataOwnerCode,x.id].join(' ').toLowerCase().includes(q))).slice(0,350);
+ const vs=vehicles.filter(v=>!q||[v.route,v.vehicle,v.id].join(' ').toLowerCase().includes(q));
+ $('items').innerHTML=ls.map(x=>'<div class="item '+(selected===x.id?'active':'')+'" data-line="'+encodeURIComponent(x.id)+'"><b>Line '+(x.LinePublicNumber||x.id)+' · '+(x.LineName||'')+'</b><span class="tag">'+(x.TransportType||'')+' · '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'Operator unknown')+' · '+(x.DestinationName50||'')+'</span></div>').join('')+
+ (vs.length?'<h4>Live vehicles ('+vs.length+')</h4>'+vs.slice(0,120).map(v=>'<div class="item" data-vehicle="'+encodeURIComponent(v.id)+'"><b>Vehicle '+(v.vehicle||v.id)+'</b><span class="tag">Route ID '+(v.route||'unknown')+'</span></div>').join(''):'');
+ document.querySelectorAll('[data-line]').forEach(el=>el.onclick=()=>selectLine(decodeURIComponent(el.dataset.line)));
+ document.querySelectorAll('[data-vehicle]').forEach(el=>el.onclick=()=>{let v=vehicles.find(z=>z.id===decodeURIComponent(el.dataset.vehicle));if(v){map.setView([v.lat,v.lon],15);$('routeInfo').innerHTML='<b>Live vehicle</b><br>Vehicle '+(v.vehicle||'—')+' · route ID '+(v.route||'unknown')+'<br>Operator '+(operators[v.id.split(':')[1]]||v.id.split(':')[1]||'unknown')+'<br>Municipality: not included in the live feed.'}});
+}
+async function selectLine(id){
+ selected=id;render();const x=lines.find(z=>z.id===id);if(!x)return;
+ $('routeInfo').innerHTML='<b>Line '+(x.LinePublicNumber||id)+'</b><br>'+(x.LineName||'')+'<br>Type: '+(x.TransportType||'unknown')+'<br>Operator: '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'unknown')+'<br>Destination: '+(x.DestinationName50||'unknown')+'<br><span class="muted">The public line directory does not provide a complete mapped route geometry here. Live vehicle markers are shown separately.</span>';
+}
+async function refresh(){
+ $('updated').textContent='Refreshing…';
+ let errors=[];
+ try{await loadLines()}catch(e){errors.push('Line directory: '+e.message)}
+ try{await loadVehicles()}catch(e){errors.push('Live vehicles: '+e.message)}
+ $('updated').textContent='Checked '+new Date().toLocaleTimeString();
+ if(errors.length){setStatus('Feed blocked by browser CORS',errors.join(' · ')+' — Make sure you launched this app using Chrome with --disable-web-security.',true)}
+ else setStatus('Live data connected','Showing current bus, tram and metro vehicle positions where supplied. Data refreshes automatically every 60 seconds.');
+}
+$('search').addEventListener('input',render);$('type').addEventListener('change',render);$('operator').addEventListener('change',render);$('refresh').onclick=refresh;
+refresh();setInterval(loadVehicles,60000);
+})();
+</script>
+</body></html>
