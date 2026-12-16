@@ -63,7 +63,7 @@ function decodeFeed(buf){
 }
 async function fetchJSON(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
 async function loadLines(){
- const data=await fetchJSON('https://v0.ovapi.nl/line/');
+ const data=await fetchJSON('http://v0.ovapi.nl/line/');
  lines=Object.entries(data).map(([id,x])=>({id,...x})).filter(x=>x.TransportType);
  $('lineCount').textContent=lines.length.toLocaleString();
  const ops=[...new Set(lines.map(x=>x.DataOwnerCode).filter(Boolean))].sort();
