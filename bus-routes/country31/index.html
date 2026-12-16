@@ -43,7 +43,9 @@ aside{padding:14px;overflow:auto;background:var(--panel);border-right:1px solid 
 const $=id=>document.getElementById(id);
 const map=L.map('map').setView([52.15,5.25],7);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
-const vehicleLayer=L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup().addTo(map);
+const vehicleLayer = L.layerGroup().addTo(map);
+
 let lines=[],vehicles=[],selected=null;
 const operators={CXX:'Connexxion',ARR:'Arriva',QBUZZ:'Qbuzz',GVB:'GVB',EBS:'EBS',RET:'RET',HTM:'HTM',KEOLIS:'Keolis'};
 
@@ -133,7 +135,7 @@ function render(){
     const vOp=v.id.split(':')[1]||'';
     return (!op||vOp===op)&&(!q||[v.route,v.vehicle,v.id,operators[vOp]||''].join(' ').toLowerCase().includes(q));
   });
-  $('items').innerHTML=ls.map(x=>'<div class="item '+(selected===x.id?'active':'')+'" data-line="'+encodeURIComponent(x.id)+'"><b>Line '+(x.LinePublicNumber||x.id)+' · '+(x.LineName||'')+'</b><span class="tag">'+(x.TransportType||'')+' · '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'Operator unknown')+' · '+(x.DestinationName50||'')+'</span></div>').join('')+
+  $('items').innerHTML=ls.map(x=>'<div class="item '+(ed===x.id?'active':'')+'" data-line="'+encodeURIComponent(x.id)+'"><b>Line '+(x.LinePublicNumber||x.id)+' · '+(x.LineName||'')+'</b><span class="tag">'+(x.TransportType||'')+' · '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'Operator unknown')+' · '+(x.DestinationName50||'')+'</span></div>').join('')+
   (vs.length?'<h4>Live vehicles ('+vs.length+')</h4>'+vs.slice(0,120).map(v=>'<div class="item" data-vehicle="'+encodeURIComponent(v.id)+'"><b>Vehicle '+(v.vehicle||v.id)+'</b><span class="tag">'+(operators[v.id.split(':')[1]]||v.id.split(':')[1]||'')+' · Route ID '+(v.route||'unknown')+'</span></div>').join(''):'');
   document.querySelectorAll('[data-line]').forEach(el=>el.onclick=()=>selectLine(decodeURIComponent(el.dataset.line)));
   document.querySelectorAll('[data-vehicle]').forEach(el=>el.onclick=()=>{
@@ -146,10 +148,64 @@ function render(){
   });
 }
 
-async function selectLine(id){
-  selected=id;render();const x=lines.find(z=>z.id===id);if(!x)return;
-  $('routeInfo').innerHTML='<b>Line '+(x.LinePublicNumber||id)+'</b><br>'+(x.LineName||'')+'<br>Type: '+(x.TransportType||'unknown')+'<br>Operator: '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'unknown')+'<br>Destination: '+(x.DestinationName50||'unknown')+'<br><span class="muted">The public line directory does not provide a complete mapped route geometry here. Live vehicle markers are shown separately.</span>';
+async function selectLine(id) {
+  selected = id;
+  render();
+  const x = lines.find(z => z.id === id);
+  if (!x) return;
+
+  routeLayer.clearLayers();
+  $('routeInfo').innerHTML = '<b>Line ' + (x.LinePublicNumber || id) + '</b><br>' + (x.LineName || '') + '<br><span class="muted">Loading route stops…</span>';
+
+  try {
+    // Fetch individual line details + stop coordinates from OVapi
+    const detailUrl = 'http://' + 'v0.ovapi.nl/line/' + encodeURIComponent(id);
+    const data = await fetchJSON(detailUrl);
+    const lineData = data[id];
+
+    // Extract and sort stops by their sequence order (UserStopOrderNumber)
+    const stops = Object.values(lineData?.Actuals || lineData?.Network || {})
+      .flatMap(dir => Object.values(dir))
+      .filter(s => s && Number.isFinite(s.Latitude) && Number.isFinite(s.Longitude))
+      .sort((a, b) => (a.UserStopOrderNumber || 0) - (b.UserStopOrderNumber || 0));
+
+    // Deduplicate consecutive identical coordinates
+    const coords = [];
+    for (const s of stops) {
+      if (!coords.length || coords[coords.length - 1][0] !== s.Latitude || coords[coords.length - 1][1] !== s.Longitude) {
+        coords.push([s.Latitude, s.Longitude]);
+        L.circleMarker([s.Latitude, s.Longitude], {
+          radius: 4,
+          color: '#0b1220',
+          weight: 1,
+          fillColor: '#58c4ff',
+          fillOpacity: 0.9
+        }).bindPopup('<b>' + (s.TimingPointName || 'Stop') + '</b>').addTo(routeLayer);
+      }
+    }
+
+    if (coords.length > 1) {
+      const polyline = L.polyline(coords, { color: '#58c4ff', weight: 4, opacity: 0.85 }).addTo(routeLayer);
+      map.fitBounds(polyline.getBounds(), { padding: [30, 30] });
+    }
+
+    $('routeInfo').innerHTML =
+      '<b>Line ' + (x.LinePublicNumber || id) + '</b><br>' +
+      (x.LineName || '') + '<br>' +
+      'Type: ' + (x.TransportType || 'unknown') + '<br>' +
+      'Operator: ' + (operators[x.DataOwnerCode] || x.DataOwnerCode || 'unknown') + '<br>' +
+      'Destination: ' + (x.DestinationName50 || 'unknown') + '<br>' +
+      '<span class="tag">' + coords.length + ' stops mapped</span>';
+
+  } catch (err) {
+    $('routeInfo').innerHTML =
+      '<b>Line ' + (x.LinePublicNumber || id) + '</b><br>' +
+      (x.LineName || '') + '<br>' +
+      'Operator: ' + (operators[x.DataOwnerCode] || x.DataOwnerCode || 'unknown') + '<br>' +
+      '<span class="warning">Could not load stop path: ' + err.message + '</span>';
+  }
 }
+
 
 async function refresh(){
   $('updated').textContent='Refreshing…';
