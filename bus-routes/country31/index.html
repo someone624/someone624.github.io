@@ -46,65 +46,135 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,att
 const vehicleLayer=L.layerGroup().addTo(map);
 let lines=[],vehicles=[],selected=null;
 const operators={CXX:'Connexxion',ARR:'Arriva',QBUZZ:'Qbuzz',GVB:'GVB',EBS:'EBS',RET:'RET',HTM:'HTM',KEOLIS:'Keolis'};
-function setStatus(title,detail,warning=false){$('status').innerHTML='<b>'+title+'</b><br><span class="'+(warning?'warning':'muted')+'">'+detail+'</span>'}
+
+function setStatus(title,detail,warning=false){
+  $('status').innerHTML='<b>'+title+'</b><br><span class="'+(warning?'warning':'muted')+'">'+detail+'</span>';
+}
+
 function varint(b,p){let n=0n,s=0n,x;do{if(p>=b.length)throw Error('Truncated protobuf');x=b[p++];n|=BigInt(x&127)<<s;s+=7n}while(x&128);return[n,p]}
 function fields(b){let a=[],p=0;while(p<b.length){let k;k=varint(b,p);p=k[1];let no=Number(k[0]>>3n),w=Number(k[0]&7n),v;if(w===0){let z=varint(b,p);v=z[0];p=z[1]}else if(w===1){v=b.slice(p,p+8);p+=8}else if(w===2){let z=varint(b,p);p=z[1];let n=Number(z[0]);v=b.slice(p,p+n);p+=n}else if(w===5){v=b.slice(p,p+4);p+=4}else throw Error('Unsupported protobuf wire type');a.push([no,w,v])}return a}
 const all=(f,n)=>f.filter(x=>x[0]===n),one=(f,n)=>all(f,n)[0]?.[2];
 function str(b){return new TextDecoder().decode(b)}
 function f32(b){return new DataView(b.buffer,b.byteOffset,b.byteLength).getFloat32(0,true)}
+
 function decodeFeed(buf){
- const root=fields(new Uint8Array(buf)), entities=all(root,2).map(x=>fields(x[2])), out=[];
- for(const e of entities){const veh=one(e,4);if(!veh)continue;const vf=fields(veh),pos=one(vf,2),trip=one(vf,1);if(!pos)continue;
- const pf=fields(pos),tf=trip?fields(trip):[],latb=one(pf,1),lonb=one(pf,2);if(!latb||!lonb)continue;
- const lat=f32(latb),lon=f32(lonb);if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<50.5||lat>54||lon<3||lon>7.5)continue;
- const id=one(e,1),route=one(tf,5),tripid=one(tf,1),vehicle=one(vf,8),vf2=vehicle?fields(vehicle):[];
- const ts=one(vf,5);out.push({id:id?str(id):'',route:route?str(route):'',trip:tripid?str(tripid):'',vehicle:vf2.length?str(one(vf2,1)||new Uint8Array()):'',lat,lon,time:ts?Number(ts):0});
- }return out;
+  const root=fields(new Uint8Array(buf)), entities=all(root,2).map(x=>fields(x[2])), out=[];
+  for(const e of entities){
+    const veh=one(e,4);if(!veh)continue;
+    const vf=fields(veh),pos=one(vf,2),trip=one(vf,1);if(!pos)continue;
+    const pf=fields(pos),tf=trip?fields(trip):[],latb=one(pf,1),lonb=one(pf,2);if(!latb||!lonb)continue;
+    const lat=f32(latb),lon=f32(lonb);
+    if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<50.5||lat>54||lon<3||lon>7.5)continue;
+    const id=one(e,1),route=one(tf,5),tripid=one(tf,1),vehicle=one(vf,8),vf2=vehicle?fields(vehicle):[];
+    const ts=one(vf,5);
+    out.push({
+      id:id?str(id):'',
+      route:route?str(route):'',
+      trip:tripid?str(tripid):'',
+      vehicle:vf2.length?str(one(vf2,1)||new Uint8Array()):'',
+      lat,lon,
+      time:ts?Number(ts):0
+    });
+  }
+  return out;
 }
-async function fetchJSON(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+
+async function fetchJSON(url){
+  const r=await fetch(url,{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const text=await r.text();
+  if(text.trim().startsWith('<'))throw Error('OVapi returned HTML instead of JSON');
+  return JSON.parse(text);
+}
+
 async function loadLines(){
- const data=await fetchJSON('http://v0.ovapi.nl/line/');
- lines=Object.entries(data).map(([id,x])=>({id,...x})).filter(x=>x.TransportType);
- $('lineCount').textContent=lines.length.toLocaleString();
- const ops=[...new Set(lines.map(x=>x.DataOwnerCode).filter(Boolean))].sort();
- $('operator').innerHTML='<option value="">All operators</option>'+ops.map(x=>'<option value="'+x+'">'+(operators[x]||x)+'</option>').join('');
- render();
+  // Remove spaces in URL below if copying manually, or paste directly as-is:
+  const lineUrl = 'http://' + 'v0.ovapi.nl/line/';
+  const data=await fetchJSON(lineUrl);
+  lines=Object.entries(data).map(([id,x])=>({id,...x})).filter(x=>x.TransportType);
+  $('lineCount').textContent=lines.length.toLocaleString();
+  const ops=[...new Set(lines.map(x=>x.DataOwnerCode).filter(Boolean))].sort();
+  $('operator').innerHTML='<option value="">All operators</option>'+ops.map(x=>'<option value="'+x+'">'+(operators[x]||x)+'</option>').join('');
+  render();
 }
+
 async function loadVehicles(){
- const r=await fetch('https://gtfs.ovapi.nl/nl/vehiclePositions.pb',{cache:'no-store'});
- if(!r.ok)throw Error('Live feed HTTP '+r.status);
- vehicles=decodeFeed(await r.arrayBuffer()).filter(v=>!v.time||Date.now()/1000-v.time<300);
- $('vehicleCount').textContent=vehicles.length.toLocaleString();
- drawVehicles();render();
+  const pbUrl = 'https://' + 'gtfs.ovapi.nl/nl/vehiclePositions.pb';
+  const r=await fetch(pbUrl,{cache:'no-store'});
+  if(!r.ok)throw Error('Live feed HTTP '+r.status);
+  const raw=decodeFeed(await r.arrayBuffer());
+  // Allow up to 30 minutes (1800s) timestamp variance so clock drift never hides vehicles
+  vehicles=raw.filter(v=>!v.time||Math.abs(Date.now()/1000-v.time)<1800);
+  $('vehicleCount').textContent=vehicles.length.toLocaleString();
+  if(!lines.length && vehicles.length){
+    const liveOps=[...new Set(vehicles.map(v=>v.id.split(':')[1]).filter(Boolean))].sort();
+    $('operator').innerHTML='<option value="">All operators</option>'+liveOps.map(x=>'<option value="'+x+'">'+(operators[x]||x)+'</option>').join('');
+  }
+  drawVehicles();
+  render();
 }
-function drawVehicles(){vehicleLayer.clearLayers();for(const v of vehicles){const m=L.circleMarker([v.lat,v.lon],{radius:6,color:'#081321',weight:1,fillColor:'#55d6a5',fillOpacity:.95}).addTo(vehicleLayer);
-m.bindPopup('<b>Vehicle '+(v.vehicle||'—')+'</b><br>Route ID: '+(v.route||'unknown')+'<br>Operator: '+(v.id.split(':')[1]||'unknown')+'<br>Position time: '+(v.time?new Date(v.time*1000).toLocaleTimeString():'unknown'));
-m.on('click',()=>{$('routeInfo').innerHTML='<b>Live vehicle</b><br>Vehicle: '+(v.vehicle||'—')+'<br>Route ID: '+(v.route||'unknown')+'<br>Operator: '+(operators[v.id.split(':')[1]]||v.id.split(':')[1]||'unknown')+'<br>Coordinates: '+v.lat.toFixed(5)+', '+v.lon.toFixed(5);});
-}}
+
+function drawVehicles(){
+  vehicleLayer.clearLayers();
+  for(const v of vehicles){
+    const m=L.circleMarker([v.lat,v.lon],{radius:6,color:'#081321',weight:1,fillColor:'#55d6a5',fillOpacity:.95}).addTo(vehicleLayer);
+    const opCode=v.id.split(':')[1]||'unknown';
+    m.bindPopup('<b>Vehicle '+(v.vehicle||'—')+'</b><br>Route ID: '+(v.route||'unknown')+'<br>Operator: '+(operators[opCode]||opCode)+'<br>Position time: '+(v.time?new Date(v.time*1000).toLocaleTimeString():'unknown'));
+    m.on('click',()=>{
+      $('routeInfo').innerHTML='<b>Live vehicle</b><br>Vehicle: '+(v.vehicle||'—')+'<br>Route ID: '+(v.route||'unknown')+'<br>Operator: '+(operators[opCode]||opCode)+'<br>Coordinates: '+v.lat.toFixed(5)+', '+v.lon.toFixed(5);
+    });
+  }
+}
+
 function render(){
- const q=$('search').value.toLowerCase(),type=$('type').value,op=$('operator').value;
- const ls=lines.filter(x=>(!type||x.TransportType===type)&&(!op||x.DataOwnerCode===op)&&(!q||[x.LinePublicNumber,x.LineName,x.DestinationName50,x.DataOwnerCode,x.id].join(' ').toLowerCase().includes(q))).slice(0,350);
- const vs=vehicles.filter(v=>!q||[v.route,v.vehicle,v.id].join(' ').toLowerCase().includes(q));
- $('items').innerHTML=ls.map(x=>'<div class="item '+(selected===x.id?'active':'')+'" data-line="'+encodeURIComponent(x.id)+'"><b>Line '+(x.LinePublicNumber||x.id)+' · '+(x.LineName||'')+'</b><span class="tag">'+(x.TransportType||'')+' · '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'Operator unknown')+' · '+(x.DestinationName50||'')+'</span></div>').join('')+
- (vs.length?'<h4>Live vehicles ('+vs.length+')</h4>'+vs.slice(0,120).map(v=>'<div class="item" data-vehicle="'+encodeURIComponent(v.id)+'"><b>Vehicle '+(v.vehicle||v.id)+'</b><span class="tag">Route ID '+(v.route||'unknown')+'</span></div>').join(''):'');
- document.querySelectorAll('[data-line]').forEach(el=>el.onclick=()=>selectLine(decodeURIComponent(el.dataset.line)));
- document.querySelectorAll('[data-vehicle]').forEach(el=>el.onclick=()=>{let v=vehicles.find(z=>z.id===decodeURIComponent(el.dataset.vehicle));if(v){map.setView([v.lat,v.lon],15);$('routeInfo').innerHTML='<b>Live vehicle</b><br>Vehicle '+(v.vehicle||'—')+' · route ID '+(v.route||'unknown')+'<br>Operator '+(operators[v.id.split(':')[1]]||v.id.split(':')[1]||'unknown')+'<br>Municipality: not included in the live feed.'}});
+  const q=$('search').value.toLowerCase(),type=$('type').value,op=$('operator').value;
+  const ls=lines.filter(x=>(!type||x.TransportType===type)&&(!op||x.DataOwnerCode===op)&&(!q||[x.LinePublicNumber,x.LineName,x.DestinationName50,x.DataOwnerCode,x.id].join(' ').toLowerCase().includes(q))).slice(0,350);
+  const vs=vehicles.filter(v=>{
+    const vOp=v.id.split(':')[1]||'';
+    return (!op||vOp===op)&&(!q||[v.route,v.vehicle,v.id,operators[vOp]||''].join(' ').toLowerCase().includes(q));
+  });
+  $('items').innerHTML=ls.map(x=>'<div class="item '+(selected===x.id?'active':'')+'" data-line="'+encodeURIComponent(x.id)+'"><b>Line '+(x.LinePublicNumber||x.id)+' · '+(x.LineName||'')+'</b><span class="tag">'+(x.TransportType||'')+' · '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'Operator unknown')+' · '+(x.DestinationName50||'')+'</span></div>').join('')+
+  (vs.length?'<h4>Live vehicles ('+vs.length+')</h4>'+vs.slice(0,120).map(v=>'<div class="item" data-vehicle="'+encodeURIComponent(v.id)+'"><b>Vehicle '+(v.vehicle||v.id)+'</b><span class="tag">'+(operators[v.id.split(':')[1]]||v.id.split(':')[1]||'')+' · Route ID '+(v.route||'unknown')+'</span></div>').join(''):'');
+  document.querySelectorAll('[data-line]').forEach(el=>el.onclick=()=>selectLine(decodeURIComponent(el.dataset.line)));
+  document.querySelectorAll('[data-vehicle]').forEach(el=>el.onclick=()=>{
+    let v=vehicles.find(z=>z.id===decodeURIComponent(el.dataset.vehicle));
+    if(v){
+      map.setView([v.lat,v.lon],15);
+      const opCode=v.id.split(':')[1]||'unknown';
+      $('routeInfo').innerHTML='<b>Live vehicle</b><br>Vehicle: '+(v.vehicle||'—')+' · route ID '+(v.route||'unknown')+'<br>Operator: '+(operators[opCode]||opCode)+'<br>Coordinates: '+v.lat.toFixed(5)+', '+v.lon.toFixed(5);
+    }
+  });
 }
+
 async function selectLine(id){
- selected=id;render();const x=lines.find(z=>z.id===id);if(!x)return;
- $('routeInfo').innerHTML='<b>Line '+(x.LinePublicNumber||id)+'</b><br>'+(x.LineName||'')+'<br>Type: '+(x.TransportType||'unknown')+'<br>Operator: '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'unknown')+'<br>Destination: '+(x.DestinationName50||'unknown')+'<br><span class="muted">The public line directory does not provide a complete mapped route geometry here. Live vehicle markers are shown separately.</span>';
+  selected=id;render();const x=lines.find(z=>z.id===id);if(!x)return;
+  $('routeInfo').innerHTML='<b>Line '+(x.LinePublicNumber||id)+'</b><br>'+(x.LineName||'')+'<br>Type: '+(x.TransportType||'unknown')+'<br>Operator: '+(operators[x.DataOwnerCode]||x.DataOwnerCode||'unknown')+'<br>Destination: '+(x.DestinationName50||'unknown')+'<br><span class="muted">The public line directory does not provide a complete mapped route geometry here. Live vehicle markers are shown separately.</span>';
 }
+
 async function refresh(){
- $('updated').textContent='Refreshing…';
- let errors=[];
- try{await loadLines()}catch(e){errors.push('Line directory: '+e.message)}
- try{await loadVehicles()}catch(e){errors.push('Live vehicles: '+e.message)}
- $('updated').textContent='Checked '+new Date().toLocaleTimeString();
- if(errors.length){setStatus('Feed blocked by browser CORS',errors.join(' · ')+' — Make sure you launched this app using Chrome with --disable-web-security.',true)}
- else setStatus('Live data connected','Showing current bus, tram and metro vehicle positions where supplied. Data refreshes automatically every 60 seconds.');
+  $('updated').textContent='Refreshing…';
+  let errors=[];
+  if(!lines.length){
+    try{await loadLines()}catch(e){errors.push('Line directory: '+e.message)}
+  }
+  try{await loadVehicles()}catch(e){errors.push('Live vehicles: '+e.message)}
+  $('updated').textContent='Checked '+new Date().toLocaleTimeString();
+  if(errors.length && !vehicles.length){
+    setStatus('Feeds unavailable',errors.join(' · ')+' — Ensure Chrome was launched with --disable-web-security --allow-running-insecure-content.',true);
+  } else if(errors.length){
+    setStatus('Live vehicles connected ('+vehicles.length+')','Note: '+errors.join(' · ')+' (Line names unavailable, showing live vehicle positions).',true);
+  } else {
+    setStatus('Live data connected','Showing current bus, tram and metro vehicle positions where supplied. Data refreshes automatically every 60 seconds.');
+  }
 }
-$('search').addEventListener('input',render);$('type').addEventListener('change',render);$('operator').addEventListener('change',render);$('refresh').onclick=refresh;
-refresh();setInterval(loadVehicles,60000);
+
+$('search').addEventListener('input',render);
+$('type').addEventListener('change',render);
+$('operator').addEventListener('change',render);
+$('refresh').onclick=refresh;
+refresh();
+setInterval(loadVehicles,60000);
 })();
 </script>
+
 </body></html>
